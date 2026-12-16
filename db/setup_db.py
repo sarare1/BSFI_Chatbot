@@ -51,7 +51,7 @@ def main() -> None:
 
         # Step 1: create the tables.
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
-        print("Tables are ready: customers, transactions.")
+        print("Tables are ready: customers, transactions, knowledge base, tickets.")
 
         # Step 2: load each demo customer.
         for customer_id, customer in DEMO_CUSTOMERS.items():

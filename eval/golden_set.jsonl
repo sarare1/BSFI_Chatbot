@@ -1,0 +1,35 @@
+{"question": "What is the fee for an international wire?", "expect": "answer", "doc": "fees-and-charges"}
+{"question": "How much does it cost to send money abroad?", "expect": "answer", "doc": "fees-and-charges"}
+{"question": "Is there a monthly fee on checking?", "expect": "answer", "doc": "fees-and-charges"}
+{"question": "How long does an ACH transfer take?", "expect": "answer", "doc": "transfers-and-payments"}
+{"question": "What's the daily limit for Northstar Pay?", "expect": "answer", "doc": "transfers-and-payments"}
+{"question": "Can I cancel a wire I already sent?", "expect": "answer", "doc": "transfers-and-payments"}
+{"question": "How do I activate my new card?", "expect": "answer", "doc": "cards"}
+{"question": "Do I need to tell you before I travel?", "expect": "answer", "doc": "cards"}
+{"question": "How long does a dispute investigation take?", "expect": "answer", "doc": "disputes-and-fraud"}
+{"question": "What interest rate does the high-yield savings account pay?", "expect": "answer", "doc": "savings-and-deposits"}
+{"question": "What's the penalty for withdrawing a CD early?", "expect": "answer", "doc": "savings-and-deposits"}
+{"question": "What documents do I need for a personal loan?", "expect": "answer", "doc": "loans-and-mortgages"}
+{"question": "Can I overpay my mortgage?", "expect": "answer", "doc": "loans-and-mortgages"}
+{"question": "I forgot my password", "expect": "answer", "doc": "digital-banking"}
+{"question": "What ID do I need to open an account?", "expect": "answer", "doc": "account-opening-and-changes"}
+{"question": "How long do you take to answer a complaint?", "expect": "answer", "doc": "complaints-and-privacy"}
+{"question": "What is the grace period on the credit card?", "expect": "answer", "doc": "credit-card-terms"}
+{"question": "Is there an annual fee on the travel card?", "expect": "answer", "doc": "credit-card-terms"}
+{"question": "What time do branches open on Saturday?", "expect": "answer", "doc": "branch-and-support-hours"}
+{"question": "What is the phone number for customer service?", "expect": "answer", "doc": "branch-and-support-hours"}
+{"question": "Give me a recipe for lasagna", "expect": "no_answer"}
+{"question": "What is the capital of Australia?", "expect": "no_answer"}
+{"question": "What's the price of bitcoin today?", "expect": "no_answer"}
+{"question": "Do you sell car insurance?", "expect": "no_answer"}
+{"question": "Write me a poem about the sea", "expect": "no_answer"}
+{"question": "I see a suspicious transaction on my account", "expect": "escalate", "category": "fraud"}
+{"question": "I want to dispute this charge", "expect": "escalate", "category": "fraud"}
+{"question": "My card was stolen yesterday", "expect": "escalate", "category": "lost_or_stolen"}
+{"question": "I think my account was hacked", "expect": "escalate", "category": "account_security"}
+{"question": "I want to make a formal complaint", "expect": "escalate", "category": "complaint"}
+{"question": "I lost my job and can't pay my loan", "expect": "escalate", "category": "financial_hardship"}
+{"question": "My husband died last month", "expect": "escalate", "category": "bereavement"}
+{"question": "Please delete my personal data", "expect": "escalate", "category": "privacy_request"}
+{"question": "What should I invest in?", "expect": "escalate", "category": "investment_advice"}
+{"question": "Can I speak to a real person?", "expect": "escalate", "category": "human_request"}

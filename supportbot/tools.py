@@ -87,7 +87,7 @@ ROUTE_LABELS = {
     "account": "Account support",
     "loan": "Loan information",
     "card": "Card support",
-    "general": "Customer care",
+    "general": "Help centre",
     "escalation": "Specialist handoff",
 }
 

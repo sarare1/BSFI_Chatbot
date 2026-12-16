@@ -1,10 +1,14 @@
 -- schema.sql - The database tables for the Northstar chatbot demo.
 --
 -- WHAT THIS FILE DOES
--- Creates two tables in the PostgreSQL database (hosted on Supabase):
+-- Creates the tables in the PostgreSQL database (hosted on Supabase):
 --
 --   customers     - one row per customer (name, balance, income, card status...)
 --   transactions  - one row per transaction, linked to a customer by customer_id
+--   kb_documents  - the bank's help documents (knowledge base for RAG)
+--   kb_chunks     - short passages of those documents, with their embeddings
+--   tickets       - sensitive issues handed to humans, awaiting manager approval
+--   ticket_events - the audit trail of every ticket (append-only)
 --
 -- One customer can have many transactions. This "one-to-many" link is the
 -- most common pattern in real banking databases.
@@ -56,3 +60,109 @@ create index if not exists transactions_customer_date_idx
 -- not affected, so the chatbot still works.
 alter table customers enable row level security;
 alter table transactions enable row level security;
+
+
+-- ===========================================================================
+-- KNOWLEDGE BASE (for RAG: "retrieval-augmented generation")
+-- ===========================================================================
+-- The bank's help documents (knowledge/ folder) are cut into short passages
+-- ("chunks"). Each chunk is stored with an "embedding": a list of 384 numbers
+-- that captures its meaning, so passages with a similar meaning to a question
+-- can be found even when they use different words.
+--
+-- pgvector is the PostgreSQL extension that stores embeddings and searches
+-- them. Supabase keeps extensions in their own "extensions" schema.
+-- Load the documents with: python db/ingest_docs.py
+create extension if not exists vector with schema extensions;
+
+create table if not exists kb_documents (
+    doc_id           text primary key,          -- file name without extension, e.g. 'fees-and-charges'
+    title            text not null,             -- e.g. 'Fees and charges'
+    source_file      text not null,             -- e.g. 'fees-and-charges.md'
+    content_hash     text not null,             -- fingerprint of the file; unchanged files are not re-embedded
+    embedding_model  text not null,             -- e.g. 'BAAI/bge-small-en-v1.5'
+    chunk_count      integer not null,
+    updated_at       timestamptz not null default now()
+);
+
+create table if not exists kb_chunks (
+    chunk_id     text primary key,                                   -- e.g. 'fees-and-charges#3'
+    doc_id       text not null references kb_documents (doc_id) on delete cascade,
+    chunk_index  integer not null,                                   -- position within the document
+    section      text not null,                                      -- heading the passage sits under
+    content      text not null,                                      -- the passage text
+    embedding    extensions.vector(384) not null,                    -- its meaning, as 384 numbers
+    -- Keyword-search version of the text, kept up to date automatically.
+    -- Helps with exact terms (e.g. 'SWIFT', 'APY') that meaning search can miss.
+    tsv          tsvector generated always as (to_tsvector('english', section || ' ' || content)) stored
+);
+
+-- HNSW: an index for fast "nearest meaning" search (cosine distance).
+create index if not exists kb_chunks_embedding_idx
+    on kb_chunks using hnsw (embedding extensions.vector_cosine_ops);
+-- GIN: an index for fast keyword search.
+create index if not exists kb_chunks_tsv_idx on kb_chunks using gin (tsv);
+
+alter table kb_documents enable row level security;
+alter table kb_chunks enable row level security;
+
+
+-- ===========================================================================
+-- SUPPORT TICKETS (human handoff with manager approval)
+-- ===========================================================================
+-- When the chatbot spots a sensitive issue (fraud, a stolen card, a formal
+-- complaint, a request for a human, ...), it opens a ticket. A manager must
+-- approve or reject it before specialists act on it:
+--
+--   pending_approval --> approved --> in_progress --> resolved
+--                    \-> rejected
+create table if not exists tickets (
+    ticket_id      text primary key,               -- e.g. 'NS-3F9A1C2B'
+    customer_id    text not null,
+    category       text not null,                  -- e.g. 'fraud', 'lost_or_stolen', 'human_request'
+    severity       text not null check (severity in ('critical', 'high', 'normal')),
+    status         text not null check (status in ('pending_approval', 'approved', 'rejected', 'in_progress', 'resolved')),
+    summary        text not null,                  -- short case summary for the manager (personal numbers masked)
+    transcript     jsonb not null,                 -- the conversation, with personal numbers masked
+    trace_id       text not null,                  -- links the ticket to its trace in Grafana
+    created_at     timestamptz not null default now(),
+    updated_at     timestamptz not null default now(),
+    sla_due_at     timestamptz not null,           -- decision deadline, set by severity
+    decided_by     text,                           -- manager who approved or rejected
+    decided_at     timestamptz,
+    decision_note  text                            -- shown to the customer
+);
+
+create index if not exists tickets_status_idx on tickets (status, sla_due_at);
+create index if not exists tickets_customer_idx on tickets (customer_id, created_at desc);
+
+-- The audit trail: one row per thing that happened to a ticket.
+create table if not exists ticket_events (
+    event_id     bigint generated always as identity primary key,
+    ticket_id    text not null references tickets (ticket_id),
+    event_type   text not null,                    -- 'created', 'customer_message', 'approved', 'rejected', ...
+    from_status  text,
+    to_status    text,
+    actor        text not null,                    -- 'chatbot' or the manager's name
+    note         text,
+    created_at   timestamptz not null default now()
+);
+
+create index if not exists ticket_events_ticket_idx on ticket_events (ticket_id, event_id);
+
+-- An audit trail must never be rewritten: this trigger refuses any change
+-- or deletion of an existing event, even by the database owner.
+create or replace function ticket_events_append_only() returns trigger
+language plpgsql as $$
+begin
+    raise exception 'ticket_events is append-only';
+end;
+$$;
+
+drop trigger if exists ticket_events_no_change on ticket_events;
+create trigger ticket_events_no_change
+    before update or delete on ticket_events
+    for each row execute function ticket_events_append_only();
+
+alter table tickets enable row level security;
+alter table ticket_events enable row level security;

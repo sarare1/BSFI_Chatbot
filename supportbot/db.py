@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import psycopg
@@ -39,6 +41,8 @@ CONNECT_TIMEOUT_SECONDS = 5
 # for every question.
 _connection: psycopg.Connection[dict[str, Any]] | None = None
 _connection_lock = threading.Lock()  # stops two users opening connections at the same moment
+# Only one multi-step change (transaction) at a time on the shared connection.
+_transaction_lock = threading.Lock()
 
 
 def database_url() -> str | None:
@@ -190,3 +194,23 @@ def fetch_customer_names() -> dict[str, str]:
     """
     rows = _query("select customer_id, name from customers order by customer_id")
     return {row["customer_id"]: row["name"] for row in rows}
+
+
+@contextmanager
+def transaction() -> Iterator[psycopg.Connection[dict[str, Any]]]:
+    """
+    Run several SQL statements as ONE all-or-nothing change.
+
+    USAGE:
+        with db.transaction() as conn:
+            conn.execute("update tickets ...", (...))
+            conn.execute("insert into ticket_events ...", (...))
+
+    If anything inside the "with" block fails, every statement in it is
+    undone, so a ticket can never change status without its audit event.
+    """
+    with _transaction_lock:
+        _run_query("select 1", ())  # reconnect first if the saved connection went stale
+        conn = _get_connection()
+        with conn.transaction():
+            yield conn

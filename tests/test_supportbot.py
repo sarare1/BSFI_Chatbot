@@ -13,6 +13,7 @@ and the results are always the same.
 from supportbot import db
 from supportbot.graph import _parse_intent, build_support_graph, classify_intent
 from supportbot.service import run_support_request
+from supportbot.tickets import get_ticket_store
 from supportbot.tools import account_snapshot, list_customers, loan_estimate
 
 
@@ -67,9 +68,9 @@ def test_account_agent_returns_only_demo_tool_data():
     assert not result["escalated"]
 
 
-def test_fraud_request_routes_to_simulated_handoff():
-    # A possible fraud report must go to a human specialist and get a
-    # demo ticket number starting with "DEMO-".
+def test_fraud_request_opens_a_ticket_for_manager_approval():
+    # A possible fraud report must go to a human specialist: it gets a
+    # ticket number starting with "NS-" that waits for a manager's approval.
     result = run_support_request(
         build_support_graph(use_llm=False),
         "I see a suspicious transaction on my account",
@@ -77,4 +78,9 @@ def test_fraud_request_routes_to_simulated_handoff():
     )
     assert result["intent"] == "escalation"
     assert result["escalated"]
-    assert result["handoff_id"].startswith("DEMO-")
+    assert result["category"] == "fraud"
+    assert result["ticket_id"].startswith("NS-")
+    assert result["ticket_id"] in result["response"]
+    ticket = get_ticket_store().get(result["ticket_id"])
+    assert ticket.status == "pending_approval"
+    assert ticket.severity == "critical"

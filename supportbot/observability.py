@@ -181,3 +181,60 @@ def record_data_fallback(reason: str) -> None:
     OUTPUT: none
     """
     _data_fallbacks.add(1, {"reason": reason})
+
+
+# ---------------------------------------------------------------------------
+# METRICS - knowledge base (RAG) and tickets
+# ---------------------------------------------------------------------------
+# In Grafana: supportbot_knowledge_answers_total{found="true"|"false"}.
+# A rising share of found="false" means customers ask about things the
+# help documents do not cover: a signal to write new documents.
+_knowledge_answers = _meter.create_counter(
+    "supportbot.knowledge.answers",
+    unit="1",
+    description="Help-document questions, by whether relevant passages were found",
+)
+# In Grafana: supportbot_knowledge_fallbacks_total
+_knowledge_fallbacks = _meter.create_counter(
+    "supportbot.knowledge.fallbacks",
+    unit="1",
+    description="Times the built-in keyword index replaced the Supabase knowledge base",
+)
+# In Grafana: supportbot_tickets_total
+_tickets = _meter.create_counter(
+    "supportbot.tickets",
+    unit="1",
+    description="Support tickets opened for human review, by category and severity",
+)
+# In Grafana: supportbot_ticket_decision_duration_seconds_bucket / _sum / _count
+_ticket_decision_duration = _meter.create_histogram(
+    "supportbot.ticket.decision.duration",
+    unit="s",
+    description="Time from ticket creation to a manager's approve or reject decision",
+)
+
+
+def record_knowledge_answer(found: bool) -> None:
+    """INPUT: found - True if relevant help-document passages were found. OUTPUT: none"""
+    _knowledge_answers.add(1, {"found": found})
+
+
+def record_knowledge_fallback(reason: str) -> None:
+    """INPUT: reason - "error" or "empty". OUTPUT: none"""
+    _knowledge_fallbacks.add(1, {"reason": reason})
+
+
+def record_ticket(category: str, severity: str) -> None:
+    """INPUT: the new ticket's category and severity. OUTPUT: none"""
+    _tickets.add(1, {"category": category, "severity": severity})
+
+
+def record_ticket_decision(decision: str, severity: str, waited_seconds: float) -> None:
+    """
+    INPUT:
+        decision       - "approved" or "rejected"
+        severity       - the ticket's severity
+        waited_seconds - time from ticket creation to the decision
+    OUTPUT: none
+    """
+    _ticket_decision_duration.record(waited_seconds, {"decision": decision, "severity": severity})
