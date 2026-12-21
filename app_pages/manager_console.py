@@ -16,6 +16,7 @@ waits here for a manager's decision (see supportbot/tickets.py):
 
 from __future__ import annotations
 
+import zlib
 from datetime import UTC, datetime
 
 import streamlit as st
@@ -131,10 +132,15 @@ selection = st.dataframe(
     hide_index=True,
     on_select="rerun",
     selection_mode="single-row",
-    key=f"console_queue_{status_filter}",
+    # The table remembers the selected row by its POSITION. When the list
+    # changes (a ticket is approved and leaves this view, or a new one
+    # arrives), the same position would point at another ticket, or past
+    # the end of the list. A key built from the tickets shown starts a fresh
+    # table, with nothing selected, whenever the list changes.
+    key=f"console_queue_{status_filter}_{zlib.crc32(' '.join(t.ticket_id for t in tickets).encode())}",
 )
 selected_rows = selection.selection.rows
-if not selected_rows:
+if not selected_rows or selected_rows[0] >= len(tickets):
     st.caption("Select a ticket to review it.")
     st.stop()
 ticket = tickets[selected_rows[0]]
