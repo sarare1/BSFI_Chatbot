@@ -7,8 +7,12 @@ WHAT THIS SCRIPT DOES
      sure the tables exist (runs db/schema.sql, which also turns on pgvector).
   2. Reads every .md, .txt, and .pdf file in the knowledge/ folder and cuts
      each one into short passages ("chunks"), see supportbot/knowledge.py.
-  3. Turns each passage into an embedding with the Hugging Face model
-     (needs HF_TOKEN) and stores it in the kb_chunks table.
+  3. Turns each passage into an embedding with the model chosen by
+     EMBEDDING_PROVIDER (nomic-embed-text in Ollama, or bge-small on Hugging
+     Face with HF_TOKEN) and stores it in the kb_chunks table.
+
+Switching embedding models re-embeds every document automatically, because
+the model's name is stored with each document.
 
 HOW TO RUN IT (from the project folder)
     python db/ingest_docs.py            # only new or changed documents
@@ -34,10 +38,10 @@ from dotenv import load_dotenv  # noqa: E402
 
 from supportbot.db import CONNECT_TIMEOUT_SECONDS, database_url  # noqa: E402
 from supportbot.knowledge import (  # noqa: E402
-    EMBEDDING_MODEL,
     KNOWLEDGE_DIR,
     chunk_document,
     embed_texts,
+    embedding_model,
     load_documents,
     to_pgvector,
 )
@@ -47,7 +51,7 @@ SCHEMA_FILE = PROJECT_ROOT / "db" / "schema.sql"
 
 def main() -> None:
     """
-    INPUT:  --rebuild flag (optional); DATABASE_URL and HF_TOKEN from .env
+    INPUT:  --rebuild flag (optional); DATABASE_URL and EMBEDDING_PROVIDER (or HF_TOKEN) from .env
     OUTPUT: none; prints what was added, updated, skipped, or removed.
     """
     parser = argparse.ArgumentParser(description="Load knowledge/ documents into Supabase pgvector.")
@@ -58,6 +62,10 @@ def main() -> None:
     url = database_url()
     if not url:
         sys.exit("DATABASE_URL is not set. Add it to the .env file first (see README).")
+    model = embedding_model()
+    if model is None:
+        sys.exit("No embedding model. Set EMBEDDING_PROVIDER=ollama (or HF_TOKEN) in .env first (see README).")
+    print(f"Embedding model: {model.name} ({model.provider}, {model.dimensions} numbers per passage).")
 
     documents = load_documents(KNOWLEDGE_DIR)
     print(f"Found {len(documents)} documents in {KNOWLEDGE_DIR.name}/.")
@@ -79,7 +87,7 @@ def main() -> None:
             # A "hash" is a short fingerprint of the file's text: if the text
             # changes at all, the fingerprint changes too.
             content_hash = hashlib.sha256(document.text.encode("utf-8")).hexdigest()
-            if not args.rebuild and stored.get(document.doc_id) == (content_hash, EMBEDDING_MODEL):
+            if not args.rebuild and stored.get(document.doc_id) == (content_hash, model.name):
                 print(f"  unchanged  {document.source_file}")
                 continue
 
@@ -102,7 +110,7 @@ def main() -> None:
                         chunk_count = excluded.chunk_count,
                         updated_at = now()
                     """,
-                    (document.doc_id, document.title, document.source_file, content_hash, EMBEDDING_MODEL, len(chunks)),
+                    (document.doc_id, document.title, document.source_file, content_hash, model.name, len(chunks)),
                 )
                 with conn.cursor() as cur:
                     cur.executemany(

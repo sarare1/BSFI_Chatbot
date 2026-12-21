@@ -15,7 +15,8 @@ outcomes) and reports three scores:
                        escalated, how many were (missing one is the worse error).
 
 It uses the same search as the app: Supabase pgvector when DATABASE_URL and
-HF_TOKEN are set, otherwise the built-in keyword index. Only the keyword
+an embedding model (EMBEDDING_PROVIDER, see knowledge.py) are set, otherwise
+the built-in keyword index. Only the keyword
 rules are used to spot sensitive issues, so no AI credit is spent.
 
 HOW TO RUN IT (from the project folder)

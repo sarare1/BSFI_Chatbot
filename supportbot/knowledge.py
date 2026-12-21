@@ -17,7 +17,7 @@ documents, then ask the model to answer using only those passages.
 KEY TERMS
 ---------
   Chunk      : a short passage (a few paragraphs) from one document.
-  Embedding  : a list of 384 numbers describing what a text MEANS. Texts with
+  Embedding  : a list of numbers (768 for nomic-embed-text) describing what a text MEANS. Texts with
                similar meanings get similar numbers, so "How much to send
                money abroad?" finds the passage about international wire fees
                even though the words differ.
@@ -27,8 +27,9 @@ KEY TERMS
 
 TWO WAYS TO SEARCH
 ------------------
-  - Supabase pgvector (when DATABASE_URL and HF_TOKEN are set and the documents
-    have been loaded): meaning search combined with keyword search.
+  - Supabase pgvector (when DATABASE_URL is set, an embedding model is
+    available - EMBEDDING_PROVIDER=ollama, or HF_TOKEN - and the documents
+    have been loaded with that model): meaning search combined with keyword search.
   - Built-in keyword index (otherwise, or if the database fails): scores
     passages by shared words. Needs no internet, so tests and offline demos work.
 """
@@ -59,17 +60,85 @@ KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent / "knowledge"
 SUPPORTED_SUFFIXES = (".md", ".txt", ".pdf")
 
 # ---------------------------------------------------------------------------
-# EMBEDDING MODEL (hosted on Hugging Face, uses the same HF_TOKEN as the chat model)
+# EMBEDDING MODEL (EMBEDDING_PROVIDER picks one of two)
 # ---------------------------------------------------------------------------
-# bge-small is a small, open-source embedding model that is good at matching
-# questions to passages. It turns any text into 384 numbers.
-EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
-EMBEDDING_DIMENSIONS = 384
-EMBEDDING_URL = f"https://router.huggingface.co/hf-inference/models/{EMBEDDING_MODEL}/pipeline/feature-extraction"
-# bge models find passages best when a QUESTION starts with this sentence
-# (the passages themselves are embedded without it).
-QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
+# Every passage and every question must be embedded with the SAME model:
+# numbers from two different models cannot be compared. Switching models
+# therefore means running db/ingest_docs.py again (it notices the change).
+
+
+@dataclass(frozen=True)
+class EmbeddingModel:
+    """
+    One embedding model and how to use it.
+        provider        - "ollama" (on this computer) or "huggingface" (cloud)
+        name            - the model's name, stored with each document in kb_documents
+        dimensions      - how many numbers it turns a text into
+        query_prefix    - added in front of a customer QUESTION
+        document_prefix - added in front of a PASSAGE
+        min_similarity, min_similarity_with_keywords - see SEARCH SETTINGS below;
+                          every model spreads its similarity scores differently
+    """
+
+    provider: str
+    name: str
+    dimensions: int
+    query_prefix: str
+    document_prefix: str
+    min_similarity: float
+    min_similarity_with_keywords: float
+
+
+# nomic-embed-text: a free, open-source model that runs locally in Ollama
+# ("ollama pull nomic-embed-text"). It turns any text into 768 numbers and
+# expects every text to start with what it is: a question or a passage.
+OLLAMA_EMBEDDING = EmbeddingModel(
+    provider="ollama",
+    name="nomic-embed-text",
+    dimensions=768,
+    query_prefix="search_query: ",
+    document_prefix="search_document: ",
+    # Tested with eval/golden_set.jsonl: on-topic questions scored 0.625-0.874,
+    # off-topic ones up to 0.616 ("price of bitcoin") but never with a strong
+    # keyword match. On-topic questions below 0.65 all had a strong keyword match.
+    min_similarity=0.65,
+    min_similarity_with_keywords=0.55,
+)
+
+# bge-small: a small, open-source model hosted on Hugging Face (uses the same
+# HF_TOKEN as the chat model). It turns any text into 384 numbers, and finds
+# passages best when a QUESTION starts with an instruction sentence.
+HF_EMBEDDING = EmbeddingModel(
+    provider="huggingface",
+    name="BAAI/bge-small-en-v1.5",
+    dimensions=384,
+    query_prefix="Represent this sentence for searching relevant passages: ",
+    document_prefix="",
+    min_similarity=0.62,
+    min_similarity_with_keywords=0.55,
+)
+
+HF_EMBEDDING_URL = f"https://router.huggingface.co/hf-inference/models/{HF_EMBEDDING.name}/pipeline/feature-extraction"
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
 EMBED_BATCH_SIZE = 32
+
+
+def embedding_model() -> EmbeddingModel | None:
+    """
+    Which embedding model to use, from EMBEDDING_PROVIDER in .env.
+
+    INPUT:  none (reads EMBEDDING_PROVIDER, and HF_TOKEN for Hugging Face)
+    OUTPUT: the model, or None if none is available (then only the built-in
+            keyword index is used)
+    """
+    provider = (os.getenv("EMBEDDING_PROVIDER") or "huggingface").strip().casefold()
+    if provider == "ollama":
+        return OLLAMA_EMBEDDING
+    if provider in ("huggingface", "hf"):
+        return HF_EMBEDDING if os.getenv("HF_TOKEN") else None
+    logger.warning("Unknown EMBEDDING_PROVIDER %r (use 'ollama' or 'huggingface'); using keyword search only.", provider)
+    return None
+
 
 # ---------------------------------------------------------------------------
 # SEARCH SETTINGS
@@ -77,14 +146,13 @@ EMBED_BATCH_SIZE = 32
 MAX_CHUNK_CHARS = 1000  # about 150-250 words per passage
 TOP_K = 4  # how many passages to hand to the AI model
 # When is a passage relevant enough to use? (similarity runs from 0 to 1)
-#   - its meaning-similarity is at least MIN_SIMILARITY, OR
-#   - its similarity is at least MIN_SIMILARITY_WITH_KEYWORDS AND it strongly
+#   - its meaning-similarity is at least the model's min_similarity, OR
+#   - its similarity is at least min_similarity_with_keywords AND it strongly
 #     matches the question's words (keyword rank of MIN_KEYWORD_RANK or more).
-# Chosen by testing on-topic and off-topic questions (see eval/run_eval.py):
-# on-topic questions scored 0.59-0.90, off-topic ones ("price of bitcoin")
-# up to 0.61 but without a strong keyword match.
-MIN_SIMILARITY = 0.62
-MIN_SIMILARITY_WITH_KEYWORDS = 0.55
+# The two similarity limits belong to each model (see EmbeddingModel above).
+# They were chosen by testing on-topic and off-topic questions (see
+# eval/run_eval.py). For bge-small: on-topic questions scored 0.59-0.90,
+# off-topic ones ("price of bitcoin") up to 0.61 but without a strong keyword match.
 MIN_KEYWORD_RANK = 0.4
 # The built-in keyword index's equivalent: a minimum score, and a minimum
 # share of the question's meaningful words that a passage must contain.
@@ -242,38 +310,53 @@ def load_chunks(folder: Path = KNOWLEDGE_DIR) -> list[Chunk]:
 # ---------------------------------------------------------------------------
 def embed_texts(texts: list[str], is_query: bool = False) -> list[list[float]]:
     """
-    Turn texts into embeddings using the Hugging Face model.
+    Turn texts into embeddings using the model chosen by embedding_model().
 
     INPUT:
         texts    - the texts to embed
-        is_query - True for a customer question (adds QUERY_INSTRUCTION)
+        is_query - True for a customer question, False for passages (each
+                   gets the model's matching prefix)
     OUTPUT:
-        one list of 384 numbers per text
-    Raises an error if HF_TOKEN is missing or the request fails.
+        one list of numbers per text (768 for nomic-embed-text, 384 for bge-small)
+    Raises an error if no model is available or the request fails.
     """
-    token = os.getenv("HF_TOKEN")
-    if not token:
-        raise RuntimeError("HF_TOKEN is not set")
-    if is_query:
-        texts = [QUERY_INSTRUCTION + text for text in texts]
+    model = embedding_model()
+    if model is None:
+        raise RuntimeError("No embedding model: set EMBEDDING_PROVIDER=ollama, or HF_TOKEN for Hugging Face")
+    prefix = model.query_prefix if is_query else model.document_prefix
+    texts = [prefix + text for text in texts]
     vectors: list[list[float]] = []
     with _tracer.start_as_current_span("rag.embed") as span:
-        span.set_attribute("supportbot.embedding_model", EMBEDDING_MODEL)
+        span.set_attribute("supportbot.embedding_model", model.name)
         span.set_attribute("supportbot.texts", len(texts))
         for start in range(0, len(texts), EMBED_BATCH_SIZE):
             batch = texts[start : start + EMBED_BATCH_SIZE]
-            response = _post_embeddings(token, batch)
-            if response.status_code == 503:  # the model was asleep and is loading; try once more
-                response = _post_embeddings(token, batch)
-            response.raise_for_status()
-            vectors.extend(response.json())
+            vectors.extend(_embed_ollama(batch) if model.provider == "ollama" else _embed_huggingface(batch))
     return vectors
 
 
-def _post_embeddings(token: str, batch: list[str]) -> httpx.Response:
+def _embed_ollama(batch: list[str]) -> list[list[float]]:
+    # Ollama's embedding address, on the same server as the chat model
+    # (OLLAMA_BASE_URL ends in "/v1"). The first call also loads the model.
+    base = (os.getenv("OLLAMA_BASE_URL") or DEFAULT_OLLAMA_URL).rstrip("/").removesuffix("/v1")
+    url = base + "/api/embed"
+    response = httpx.post(url, json={"model": OLLAMA_EMBEDDING.name, "input": batch}, timeout=120)
+    response.raise_for_status()
+    return response.json()["embeddings"]
+
+
+def _embed_huggingface(batch: list[str]) -> list[list[float]]:
+    response = _post_hf_embeddings(batch)
+    if response.status_code == 503:  # the model was asleep and is loading; try once more
+        response = _post_hf_embeddings(batch)
+    response.raise_for_status()
+    return response.json()
+
+
+def _post_hf_embeddings(batch: list[str]) -> httpx.Response:
     return httpx.post(
-        EMBEDDING_URL,
-        headers={"Authorization": f"Bearer {token}"},
+        HF_EMBEDDING_URL,
+        headers={"Authorization": f"Bearer {os.getenv('HF_TOKEN')}"},
         json={"inputs": batch, "normalize": True},
         timeout=30,
     )
@@ -303,9 +386,10 @@ def retrieve(question: str, k: int = TOP_K) -> Retrieval:
     """
     with _tracer.start_as_current_span("rag.retrieve") as span:
         result = None
-        if db.database_url() and os.getenv("HF_TOKEN"):
+        model = embedding_model()
+        if db.database_url() and model is not None:
             try:
-                result = _retrieve_pgvector(question, k)
+                result = _retrieve_pgvector(question, k, model)
             except Exception as exc:
                 logger.warning("Knowledge base search failed, using the built-in keyword index: %s", exc)
                 record_knowledge_fallback("error")
@@ -362,38 +446,48 @@ limit %s
 """
 
 
-def _retrieve_pgvector(question: str, k: int) -> Retrieval | None:
+def _retrieve_pgvector(question: str, k: int, model: EmbeddingModel) -> Retrieval | None:
     """
     Search the Supabase knowledge base. Returns None if it holds no passages.
-    Passages that are not relevant enough (see MIN_SIMILARITY) are dropped.
+    Passages that are not relevant enough (see SEARCH SETTINGS) are dropped.
+    Raises an error if the passages were embedded with a different model.
     """
-    if not db._query("select exists (select 1 from kb_chunks) as has_rows")[0]["has_rows"]:
+    stored = db._query(
+        "select count(*) as total, count(*) filter (where embedding_model = %s) as matching from kb_documents",
+        (model.name,),
+    )[0]
+    if not stored["total"]:
         return None
-    query_vector = to_pgvector(_embed_query(question))
+    if stored["matching"] != stored["total"]:
+        raise RuntimeError(
+            f"the knowledge base was embedded with another model than {model.name}; run: python db/ingest_docs.py"
+        )
+    query_vector = to_pgvector(_embed_query(question, model.name))
     rows = db._query(_HYBRID_SQL, (query_vector, question, k * 2))
     passages = [
         Passage(row["doc_id"], row["title"], row["section"], row["content"], round(float(row["similarity"]), 4))
         for row in rows
-        if _is_relevant(float(row["similarity"]), float(row["keyword_rank"]))
+        if _is_relevant(float(row["similarity"]), float(row["keyword_rank"]), model)
     ]
     return Retrieval(passages[:k], "pgvector")
 
 
-def _is_relevant(similarity: float, keyword_rank: float) -> bool:
-    """INPUT: a passage's meaning-similarity and keyword rank.  OUTPUT: True if it should be used."""
-    if similarity >= MIN_SIMILARITY:
+def _is_relevant(similarity: float, keyword_rank: float, model: EmbeddingModel) -> bool:
+    """INPUT: a passage's meaning-similarity and keyword rank, and the model.  OUTPUT: True if it should be used."""
+    if similarity >= model.min_similarity:
         return True
-    return similarity >= MIN_SIMILARITY_WITH_KEYWORDS and keyword_rank >= MIN_KEYWORD_RANK
+    return similarity >= model.min_similarity_with_keywords and keyword_rank >= MIN_KEYWORD_RANK
 
 
 @lru_cache(maxsize=256)
-def _embed_query_cached(question: str) -> tuple[float, ...]:
+def _embed_query_cached(question: str, model_name: str) -> tuple[float, ...]:
+    # model_name is part of the cache key, so switching models never reuses old numbers.
     return tuple(embed_texts([question], is_query=True)[0])
 
 
-def _embed_query(question: str) -> list[float]:
+def _embed_query(question: str, model_name: str) -> list[float]:
     # Repeated questions (e.g. the suggestion buttons) reuse their embedding.
-    return list(_embed_query_cached(question.strip()))
+    return list(_embed_query_cached(question.strip(), model_name))
 
 
 # ---------------------------------------------------------------------------
@@ -466,12 +560,19 @@ def knowledge_source() -> str:
     Describe where answers come from, for the web page's sidebar.
     OUTPUT: e.g. "Supabase pgvector (42 passages)" or "built-in keyword index"
     """
-    if db.database_url() and os.getenv("HF_TOKEN"):
+    model = embedding_model()
+    if db.database_url() and model is not None:
         try:
-            count = db._query("select count(*) as n from kb_chunks")[0]["n"]
+            row = db._query(
+                "select count(*) as n, count(*) filter (where d.embedding_model <> %s) as other_model "
+                "from kb_chunks c join kb_documents d using (doc_id)",
+                (model.name,),
+            )[0]
         except Exception as exc:
             logger.warning("Knowledge base unavailable: %s", exc)
         else:
-            if count:
-                return f"Supabase pgvector ({count} passages)"
+            if row["n"] and not row["other_model"]:
+                return f"Supabase pgvector, {model.name} ({row['n']} passages)"
+            if row["other_model"]:
+                return f"built-in keyword index (run db/ingest_docs.py for {model.name})"
     return "built-in keyword index"

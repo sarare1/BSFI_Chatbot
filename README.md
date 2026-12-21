@@ -19,6 +19,17 @@ To enable the language model, create a Hugging Face access token at https://hugg
 
 Free Hugging Face accounts include only a small monthly inference credit, enough for a handful of test conversations. For a class, each student should use their own token in their own `.env`.
 
+### Running the model locally with Ollama
+
+Instead of Hugging Face, the chat model can run on your own computer with [Ollama](https://ollama.com): free, offline, and no credits needed. Install Ollama, download a model once with `ollama pull llama3.1:8b`, then set this in `.env`:
+
+```
+LLM_PROVIDER=ollama
+OLLAMA_MODEL=llama3.1:8b
+```
+
+Ollama speaks the same OpenAI API format, at `http://localhost:11434/v1` (change it with `OLLAMA_BASE_URL`). The sidebar shows **Model: llama3.1:8b (local Ollama)**. Smaller models such as `llama3.2:3b` reply faster on laptops without a graphics card, but follow instructions less reliably. Help-document search can run in Ollama too: see **Embedding model** below.
+
 ### Troubleshooting
 
 If the sidebar shows "LLM connected" but replies carry a "model was unavailable" note, the app fell back to its built-in replies. The reason is logged as a warning in the terminal running Streamlit:
@@ -67,7 +78,7 @@ Questions such as "What does an international wire cost?" are answered from the 
 
 **How it works:**
 
-1. **Ingest** ([db/ingest_docs.py](db/ingest_docs.py)): every `.md`, `.txt`, and `.pdf` file in `knowledge/` is cut into short passages ("chunks"). Markdown is split at `##` headings; PDFs are split by page and sentence. Each passage is turned into an *embedding* (384 numbers describing its meaning) with the open-source [`BAAI/bge-small-en-v1.5`](https://huggingface.co/BAAI/bge-small-en-v1.5) model on Hugging Face, and stored in Supabase with the [pgvector](https://github.com/pgvector/pgvector) extension (`kb_documents` and `kb_chunks` tables).
+1. **Ingest** ([db/ingest_docs.py](db/ingest_docs.py)): every `.md`, `.txt`, and `.pdf` file in `knowledge/` is cut into short passages ("chunks"). Markdown is split at `##` headings; PDFs are split by page and sentence. Each passage is turned into an *embedding* (a list of numbers describing its meaning) with an open-source embedding model (see **Embedding model** below), and stored in Supabase with the [pgvector](https://github.com/pgvector/pgvector) extension (`kb_documents` and `kb_chunks` tables).
 2. **Retrieve** ([supportbot/knowledge.py](supportbot/knowledge.py)): the question is embedded the same way. One SQL query combines *meaning search* (nearest embeddings) with *keyword search* (PostgreSQL full-text search, good for exact terms like "SWIFT" or "APY") and merges the two rankings.
 3. **Relevance gate:** a passage is used only if its meaning-similarity is at least 0.62, or at least 0.55 with a strong keyword match. If nothing passes, the bot says it doesn't know and offers a specialist, instead of guessing.
 4. **Generate:** the passages are numbered and given to the language model, which must answer only from them and cite them as `[1]`, `[2]`. The chat lists them under **Sources consulted**.
@@ -76,15 +87,26 @@ Account, loan, and card questions also get the two most relevant passages next t
 
 ### Setup
 
-Needs `DATABASE_URL` and `HF_TOKEN` in `.env` (see the sections above). Then:
+Needs `DATABASE_URL` and an embedding model in `.env` (see the sections above and below). Then:
 
 ```powershell
 python db/ingest_docs.py
 ```
 
-This turns on pgvector, creates the tables, and loads the documents. The sidebar then shows **Help documents: Supabase pgvector (54 passages)**. To add or change a document, edit `knowledge/` and run the script again: unchanged files are skipped, and documents whose files were deleted are removed. `--rebuild` re-embeds everything.
+This turns on pgvector, creates the tables, and loads the documents. The sidebar then shows **Help documents: Supabase pgvector, nomic-embed-text (54 passages)**. To add or change a document, edit `knowledge/` and run the script again: unchanged files are skipped, and documents whose files were deleted are removed. `--rebuild` re-embeds everything.
 
-**Offline backup:** without `DATABASE_URL` or `HF_TOKEN`, or if the knowledge base cannot be reached, a built-in keyword index (BM25) over the same files is used, and the sidebar shows **built-in keyword index**. Without a language model, the bot quotes the best passage instead of writing a reply.
+### Embedding model
+
+`EMBEDDING_PROVIDER` in `.env` picks the model:
+
+| `EMBEDDING_PROVIDER` | Model | Numbers per passage | Needs |
+| --- | --- | --- | --- |
+| `ollama` | [`nomic-embed-text`](https://ollama.com/library/nomic-embed-text), on this computer | 768 | Ollama and `ollama pull nomic-embed-text` |
+| `huggingface` (default) | [`BAAI/bge-small-en-v1.5`](https://huggingface.co/BAAI/bge-small-en-v1.5), in the cloud | 384 | `HF_TOKEN` and Inference Providers credit |
+
+Passages and questions must be embedded with the same model, so after changing `EMBEDDING_PROVIDER` run `python db/ingest_docs.py` again: it notices the new model and re-embeds every document. Until then the app uses the keyword index and the sidebar says so. Each model has its own relevance cut-offs in [supportbot/knowledge.py](supportbot/knowledge.py), tuned with `python eval/run_eval.py`. With `nomic-embed-text` it found the right document for 19 of 20 test questions and correctly found nothing for 5 of 5 off-topic ones.
+
+**Offline backup:** without `DATABASE_URL` or an embedding model, or if the knowledge base cannot be reached, a built-in keyword index (BM25) over the same files is used, and the sidebar shows **built-in keyword index**. Without a language model, the bot quotes the best passage instead of writing a reply.
 
 ### Measuring quality
 

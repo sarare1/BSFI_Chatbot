@@ -80,7 +80,7 @@ create table if not exists kb_documents (
     title            text not null,             -- e.g. 'Fees and charges'
     source_file      text not null,             -- e.g. 'fees-and-charges.md'
     content_hash     text not null,             -- fingerprint of the file; unchanged files are not re-embedded
-    embedding_model  text not null,             -- e.g. 'BAAI/bge-small-en-v1.5'
+    embedding_model  text not null,             -- e.g. 'nomic-embed-text'
     chunk_count      integer not null,
     updated_at       timestamptz not null default now()
 );
@@ -91,15 +91,29 @@ create table if not exists kb_chunks (
     chunk_index  integer not null,                                   -- position within the document
     section      text not null,                                      -- heading the passage sits under
     content      text not null,                                      -- the passage text
-    embedding    extensions.vector(384) not null,                    -- its meaning, as 384 numbers
+    -- Its meaning, as a list of numbers: 768 for nomic-embed-text (Ollama),
+    -- 384 for bge-small (Hugging Face). No fixed length, so either model fits;
+    -- db/ingest_docs.py makes sure all passages use the same model.
+    embedding    extensions.vector not null,
     -- Keyword-search version of the text, kept up to date automatically.
     -- Helps with exact terms (e.g. 'SWIFT', 'APY') that meaning search can miss.
     tsv          tsvector generated always as (to_tsvector('english', section || ' ' || content)) stored
 );
 
--- HNSW: an index for fast "nearest meaning" search (cosine distance).
-create index if not exists kb_chunks_embedding_idx
-    on kb_chunks using hnsw (embedding extensions.vector_cosine_ops);
+-- Upgrade a table made by an older version of this file, whose embedding
+-- column held exactly 384 numbers. Its fast-search (HNSW) index only works
+-- with a fixed length, so it is removed: with a few hundred passages,
+-- comparing the question with every passage still takes about a millisecond.
+-- (A knowledge base with many thousands of passages would fix the length
+-- again and bring the index back.)
+drop index if exists kb_chunks_embedding_idx;
+do $$
+begin
+    if exists (select 1 from pg_attribute
+               where attrelid = 'kb_chunks'::regclass and attname = 'embedding' and atttypmod <> -1) then
+        alter table kb_chunks alter column embedding type extensions.vector;
+    end if;
+end $$;
 -- GIN: an index for fast keyword search.
 create index if not exists kb_chunks_tsv_idx on kb_chunks using gin (tsv);
 

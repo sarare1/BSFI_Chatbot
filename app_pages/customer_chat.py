@@ -11,11 +11,9 @@ Page layout:
 
 from __future__ import annotations
 
-import os
-
 import streamlit as st
 
-from supportbot.graph import DEFAULT_HF_MODEL, build_support_graph
+from supportbot.graph import build_support_graph, llm_settings
 from supportbot.knowledge import knowledge_source
 from supportbot.observability import telemetry_mode
 from supportbot.service import run_support_request
@@ -28,12 +26,14 @@ st.set_page_config(layout="centered")
 #   messages - the chat so far, as a list of {"role": ..., "content": ...}
 st.session_state.setdefault("messages", [])
 
-# Read settings from environment variables:
-#   HF_MODEL - which Hugging Face model to use (defaults to Llama-3.1-8B-Instruct)
-#   HF_TOKEN - your Hugging Face access token. If present, the AI is switched
-#              on; if absent, the app runs in simulation mode.
-model_name = os.getenv("HF_MODEL", DEFAULT_HF_MODEL)
-llm_enabled = bool(os.getenv("HF_TOKEN"))
+# Read the AI model settings from environment variables (see llm_settings()):
+#   LLM_PROVIDER=ollama      - a model running on this computer (OLLAMA_MODEL)
+#   LLM_PROVIDER=huggingface - Hugging Face's cloud (HF_TOKEN, HF_MODEL); the default
+# If no model is configured, the app runs in simulation mode.
+_llm = llm_settings()
+llm_enabled = _llm is not None
+model_name = _llm.model if _llm else ""
+model_label = _llm.label if _llm else ""
 
 
 # @st.cache_resource: build the chatbot flowchart once and reuse it on every
@@ -41,11 +41,11 @@ llm_enabled = bool(os.getenv("HF_TOKEN"))
 @st.cache_resource
 def get_graph(model: str, use_llm: bool):
     """
-    INPUT:  model   - AI model name, e.g. "meta-llama/Llama-3.1-8B-Instruct"
-            use_llm - True if a Hugging Face token is available
+    INPUT:  model   - AI model name, e.g. "llama3.1:8b"
+            use_llm - True if an AI model is configured
     OUTPUT: the ready-to-run chatbot flowchart (see graph.py)
     """
-    return build_support_graph(model_name=model, use_llm=use_llm)
+    return build_support_graph(model_name=model or None, use_llm=use_llm)
 
 
 # @st.cache_data(ttl=60): remember these for 60 seconds, so the database is
@@ -104,7 +104,7 @@ with st.sidebar:
         icon=":material/online_prediction:" if llm_enabled else ":material/science:",
         color="green" if llm_enabled else "blue",
     )
-    st.caption(f"Model: {model_name}" if llm_enabled else "Set HF_TOKEN to enable the LLM")
+    st.caption(f"Model: {model_label}" if llm_enabled else "Set LLM_PROVIDER=ollama or HF_TOKEN to enable the LLM")
     st.caption(f"Customer data: {data_source}")
     st.caption(f"Help documents: {get_knowledge_source()}")
     st.caption(f"Tickets: {get_ticket_store().label}")
