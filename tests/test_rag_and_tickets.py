@@ -10,7 +10,7 @@ import sqlite3
 
 import pytest
 
-from supportbot.graph import NO_ANSWER_RESPONSE, _parse_category, build_support_graph
+from supportbot.graph import NO_ANSWER_RESPONSE, _cited_sources, _parse_category, build_support_graph
 from supportbot.knowledge import KNOWLEDGE_DIR, chunk_document, load_documents, retrieve
 from supportbot.manager_access import is_manager_passcode
 from supportbot.safety import detect_sensitive, mask_pii
@@ -235,3 +235,13 @@ def test_manager_passcode():
     assert is_manager_passcode("test-passcode")
     assert not is_manager_passcode("wrong")
     assert not is_manager_passcode("")
+
+
+def test_only_cited_passages_are_listed_as_sources():
+    sources = [{"ref": 1, "title": "A", "section": "a"}, {"ref": 2, "title": "B", "section": "b"}]
+    # A desk reply that cites nothing (e.g. a balance answer) lists no sources.
+    assert _cited_sources("Your balance is $4,280.65.", sources, "account") == []
+    # Only the cited passage is kept, with its original number.
+    assert _cited_sources("The fee is $5 [2].", sources, "card") == [sources[1]]
+    # A general answer is built only from its passages, so all are kept if none is cited.
+    assert _cited_sources("Here is the policy.", sources, "general") == sources
