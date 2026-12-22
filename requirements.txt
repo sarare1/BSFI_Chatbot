@@ -6,7 +6,9 @@ python-dotenv>=1.0,<2.0
 psycopg[binary]>=3.2,<4.0
 httpx>=0.27,<1.0
 pypdf>=5.0,<7.0
-opentelemetry-api>=1.37,<2.0
-opentelemetry-sdk>=1.37,<2.0
-opentelemetry-exporter-otlp-proto-http>=1.37,<2.0
+# OpenTelemetry 1.46 moved LoggingHandler out of opentelemetry.sdk._logs
+# (ImportError on a fresh install), so stay on the 1.45 line for now.
+opentelemetry-api>=1.37,<1.46
+opentelemetry-sdk>=1.37,<1.46
+opentelemetry-exporter-otlp-proto-http>=1.37,<1.46
 pytest>=8.3,<9.0
